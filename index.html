@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI vs 아두이노 가위바위보</title>
+    <style>
+        body {
+            font-family: 'Malgun Gothic', -apple-system, BlinkMacSystemFont, sans-serif;
+            text-align: center;
+            background-color: #f4f4f9;
+            margin: 0;
+            padding: 20px;
+            color: #333;
+        }
+        h1 { margin-bottom: 10px; }
+        .subtitle { color: #666; font-size: 14px; margin-bottom: 20px; }
+        .controls { margin: 20px 0; }
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            border: none;
+            border-radius: 8px;
+            margin: 5px 10px;
+            transition: 0.2s;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        #connect-btn { background-color: #007bff; color: white; }
+        #connect-btn:hover { background-color: #0056b3; }
+        #play-btn { background-color: #28a745; color: white; }
+        #play-btn:hover { background-color: #218838; }
+        #play-btn:disabled, #connect-btn:disabled { 
+            background-color: #ccc; 
+            cursor: not-allowed; 
+            box-shadow: none;
+        }
+        
+        #webcam-container {
+            margin: 20px auto;
+            width: 300px;
+            height: 300px;
+            border: 4px solid #333;
+            border-radius: 12px;
+            overflow: hidden;
+            background: #222;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            font-size: 14px;
+        }
+        .status-box {
+            background: white;
+            max-width: 500px;
+            margin: 20px auto;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.08);
+        }
+        .highlight { font-size: 24px; font-weight: bold; color: #007bff; }
+        #result-display { font-size: 28px; font-weight: bold; margin-top: 15px; min-height: 40px; }
+        .notice {
+            font-size: 12px;
+            color: #888;
+            margin-top: 30px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>🤖 AI vs 아두이노 가위바위보</h1>
+    <div class="subtitle">PC의 Chrome 또는 Edge 브라우저에서 아두이노를 USB로 연결해 주세요.</div>
+    
+    <div class="controls">
+        <button id="connect-btn" onclick="connectArduino()" disabled>1. AI 모델 로딩 중...</button>
+        <button id="play-btn" onclick="startCountdown()" disabled>2. 게임 시작 (3초 카운트)</button>
+    </div>
+
+    <div id="webcam-container">
+        <span id="loading-text">카메라 및 AI 모델 불러오는 중...</span>
+    </div>
+
+    <div class="status-box">
+        <div>현재 인식된 내 손: <span id="current-prediction" class="highlight">대기 중...</span></div>
+        <div id="countdown-display" style="font-size: 20px; color: #ff5722; margin-top: 12px; font-weight: bold;"></div>
+        <div id="result-display"></div>
+    </div>
+
+    <div class="notice">
+        ※ 아두이노 연결이 안 될 경우 아두이노 IDE의 시리얼 모니터 창이 닫혀 있는지 확인하세요.
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+    <script type="text/javascript">
+        const URL = "https://teachablemachine.withgoogle.com/models/32RTGrlt-/";
+        let model, webcam, maxPredictions;
+        let currentBestClass = "없음";
+        
+        let port, writer, reader;
+        let isConnected = false;
+
+        window.onload = async function() {
+            // Web Serial API 지원 여부 확인
+            if (!("serial" in navigator)) {
+                alert("이 브라우저는 아두이노 연결(Web Serial)을 지원하지 않습니다. PC용 Chrome 또는 Edge 브라우저를 사용해 주세요.");
+                document.getElementById("loading-text").innerText = "지원하지 않는 브라우저입니다.";
+                return;
+            }
+
+            try {
+                const modelURL = URL + "model.json";
+                const metadataURL = URL + "metadata.json";
+
+                model = await tmImage.load(modelURL, metadataURL);
+                maxPredictions = model.getTotalClasses();
+
+                const flip = true; 
+                webcam = new tmImage.Webcam(300, 300, flip); 
+                await webcam.setup(); 
+                await webcam.play();
+                window.requestAnimationFrame(loop);
+
+                const container = document.getElementById("webcam-container");
+                container.innerHTML = ""; // 로딩 텍스트 제거
+                container.appendChild(webcam.canvas);
+
+                // 모델 및 웹캠 준비 완료 시 연결 버튼 활성화
+                const connectBtn = document.getElementById("connect-btn");
+                connectBtn.innerText = "1. 아두이노 연결하기";
+                connectBtn.disabled = false;
+            } catch (error) {
+                console.error(error);
+                document.getElementById("loading-text").innerText = "카메라 권한을 허용하고 새로고침 해주세요.";
+            }
+        };
+
+        async function loop() {
+            webcam.update(); 
+            await predict();
+            window.requestAnimationFrame(loop);
+        }
+
+        async function predict() {
+            const prediction = await model.predict(webcam.canvas);
+            let highestProb = 0;
+            let bestClass = "";
+
+            for (let i = 0; i < maxPredictions; i++) {
+                if (prediction[i].probability > highestProb) {
+                    highestProb = prediction[i].probability;
+                    bestClass = prediction[i].className;
+                }
+            }
+
+            if (highestProb > 0.75) {
+                currentBestClass = bestClass;
+            } else {
+                currentBestClass = "없음";
+            }
+            
+            document.getElementById("current-prediction").innerText = `${currentBestClass} (${Math.round(highestProb * 100)}%)`;
+        }
+
+        async function connectArduino() {
+            try {
+                port = await navigator.serial.requestPort();
+                await port.open({ baudRate: 9600 });
+                
+                const textEncoder = new TextEncoderStream();
+                textEncoder.readable.pipeTo(port.writable);
+                writer = textEncoder.writable.getWriter();
+
+                isConnected = true;
+                const connectBtn = document.getElementById("connect-btn");
+                connectBtn.innerText = "✅ 아두이노 연결됨";
+                connectBtn.style.backgroundColor = "#6c757d";
+                connectBtn.disabled = true;
+                
+                document.getElementById("play-btn").disabled = false;
+                document.getElementById("countdown-display").innerText = "준비 완료! 게임 시작 버튼을 누르세요.";
+
+                readFromArduino();
+            } catch (err) {
+                console.log("연결 취소 또는 오류:", err);
+            }
+        }
+
+        function startCountdown() {
+            if (!isConnected) return;
+            
+            const playBtn = document.getElementById("play-btn");
+            const countDisplay = document.getElementById("countdown-display");
+            const resultDisplay = document.getElementById("result-display");
+            
+            playBtn.disabled = true;
+            resultDisplay.innerText = "";
+            let count = 3;
+
+            countDisplay.innerText = `가위... 바위... (${count})`;
+            
+            const timer = setInterval(async () => {
+                count--;
+                if (count > 0) {
+                    countDisplay.innerText = `가위... 바위... (${count})`;
+                } else {
+                    clearInterval(timer);
+                    countDisplay.innerText = "보! (판정 중...)";
+                    
+                    let myMove = currentBestClass.trim();
+                    
+                    if (myMove === "가위" || myMove === "바위" || myMove === "보") {
+                        await writer.write(myMove + "\n");
+                    } else {
+                        countDisplay.innerText = "손 모양이 인식되지 않았습니다 ('없음'). 다시 시도하세요!";
+                        playBtn.disabled = false;
+                    }
+                }
+            }, 1000);
+        }
+
+        async function readFromArduino() {
+            const textDecoder = new TextDecoderStream();
+            port.readable.pipeTo(textDecoder.writable);
+            reader = textDecoder.readable.getReader();
+
+            let buffer = "";
+            try {
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) break;
+                    
+                    buffer += value;
+                    let lines = buffer.split("\n");
+                    buffer = lines.pop();
+
+                    for (let line of lines) {
+                        line = line.trim();
+                        if (line.includes(",")) {
+                            const [arduinoChoice, resultCode] = line.split(",");
+                            displayGameResult(arduinoChoice, resultCode);
+                        }
+                    }
+                }
+            } catch (error) {
+                alert("아두이노와의 연결이 끊어졌습니다. 페이지를 새로고침 후 다시 연결해주세요.");
+            }
+        }
+
+        function displayGameResult(arduinoChoice, resultCode) {
+            const resultDisplay = document.getElementById("result-display");
+            const countDisplay = document.getElementById("countdown-display");
+            const playBtn = document.getElementById("play-btn");
+
+            countDisplay.innerText = `아두이노의 선택: [ ${arduinoChoice} ]`;
+
+            if (resultCode === "1") {
+                resultDisplay.innerText = "🎉 당신이 이겼습니다! (초록불 + 서보 90도)";
+                resultDisplay.style.color = "green";
+            } else if (resultCode === "2") {
+                resultDisplay.innerText = "😭 당신이 졌습니다... (빨간불)";
+                resultDisplay.style.color = "red";
+            } else {
+                resultDisplay.innerText = "🤝 비겼습니다! (파란불)";
+                resultDisplay.style.color = "blue";
+            }
+
+            setTimeout(() => {
+                playBtn.disabled = false;
+                countDisplay.innerText = "다음 게임을 하려면 버튼을 누르세요.";
+            }, 3000);
+        }
+    </script>
+</body>
+</html>
